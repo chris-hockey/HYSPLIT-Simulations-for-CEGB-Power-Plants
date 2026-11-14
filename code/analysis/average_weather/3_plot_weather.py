@@ -32,7 +32,8 @@ OUTPUT_DIR = PROJECT_ROOT / "outputs"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 TARGET_YEAR = 1981
-
+FIRST_YEAR = 1973
+LAST_YEAR = 1987
 
 # ==============================================================================
 
@@ -102,31 +103,43 @@ def to_financial_year(da: xr.DataArray) -> pd.DataFrame:
     return df
 
 
+def fy_label(year: int) -> str:
+    """Format a financial year as YYYY/YY."""
+    return f"{year}/{(year + 1) % 100:02d}"
+
+
 def plot_variable(
     ax: Axes,
     df: pd.DataFrame,
     title: str,
     ylabel: str,
 ) -> None:
-    """ 
+    """
     Plot monthly means of chosen year against remaining monthly years of data
     """
+    df = df[df["financial_year"].between(FIRST_YEAR, LAST_YEAR)]
 
-    # comparison years
+    other_label = (
+        f"Financial years {fy_label(FIRST_YEAR)} to "
+        f"{fy_label(LAST_YEAR)} (excluding {fy_label(TARGET_YEAR)})"
+    )
+
+    labelled = False
     for fyear, group in df.groupby("financial_year"):
-        group = group.sort_values("financial_year_month")
-
         if fyear == TARGET_YEAR:
             continue
+
+        group = group.sort_values("financial_year_month")
 
         ax.plot(
             group["financial_year_month"],
             group["value"],
             color="0.75",
             alpha=0.7,
+            label=None if labelled else other_label,
         )
+        labelled = True
 
-    # Plot 1981/82 on top
     target = (
         df[df["financial_year"] == TARGET_YEAR]
         .sort_values("financial_year_month")
@@ -136,7 +149,7 @@ def plot_variable(
         target["financial_year_month"],
         target["value"],
         linewidth=2.5,
-        label=f"Financial year {TARGET_YEAR}/{(TARGET_YEAR + 1) % 100:02d}",
+        label=f"Financial year {fy_label(TARGET_YEAR)}",
     )
 
     ax.set_xticks(range(1, 13))
@@ -229,9 +242,10 @@ for ax, (title, spec) in zip(axes, variables.items()):
 handles, labels = axes[0].get_legend_handles_labels()
 
 fig.legend(
-    handles,
-    labels,
+    handles[::-1],
+    labels[::-1],
     loc="lower center",
+    ncol=2,
     frameon=False,
 )
 
