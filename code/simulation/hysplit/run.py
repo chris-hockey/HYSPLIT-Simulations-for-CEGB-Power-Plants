@@ -42,6 +42,15 @@ Idempotent: returns immediately if a non-empty NetCDF already exists.
 NetCDF converter) are both executables from the HYSPLIT installation, found in
 `paths.py` as 'HYCS_STD' and 'CON2CDF4'.
 
+`chem=True` replaces the passive tracer with sulphur dioxide and sulphate. SO2
+is released at unit rate, deposits, and converts to SO4 at `CONV_RATE` per hour
+(ICHEM=2, both species on one particle, rate written to CHEMRATE.TXT); SO4
+deposits as a fine particle. Removal and conversion are first-order, so
+concentrations stay linear in the emission rate and the unit release is still
+scaled afterwards. The cdump then holds two fields, per unit SO2 emission. Wet
+deposition reads precipitation, so these runs take their meteorology from
+`ARL_TP1_DIR`.
+
 Author: Christopher Hockey
 chrishockey2@gmail.com
 August 2026
@@ -56,8 +65,11 @@ from pathlib import Path
 
 from .paths import (
     ARL_DIR,
+    ARL_TP1_DIR,
     BDYFILES_DIR,
     CON2CDF4,
+    CONV_MASS,
+    CONV_RATE,
     GRID_CENTRE,
     GRID_SPACING,
     GRID_SPAN,
@@ -73,6 +85,49 @@ from .plant import PlantYear
 
 # HYSPLIT compilation limit for the 1-grid-N-files CONTROL format.
 _MAX_FILES_PER_GRID = 128
+
+
+@dataclass(frozen=True)
+class Pollutant:
+    """
+    One CONTROL pollutant: identifier, unit emission rate, and the three
+    deposition lines that differ by species (HYSPLIT User's Guide S314, lines
+    27-29). The defaults switch all deposition off.
+
+    `particle`: diameter (um), density (g/cc), shape; any zero means a gas.
+    `dry`: deposition velocity (m/s), molecular weight (g/mol), surface
+           reactivity ratio, diffusivity ratio, effective Henry's constant. A
+           zero velocity with the other fields set selects the resistance
+           method.
+    `wet`: actual Henry's constant (M/atm, gases), in-cloud and below-cloud
+           scavenging coefficients (1/s, particles).
+    """
+    name: str
+    rate: float
+    particle: str = "0.0 0.0 0.0"
+    dry: str = "0.0 0.0 0.0 0.0 0.0"
+    wet: str = "0.0 0.0 0.0"
+
+
+TRACER = Pollutant("TEST", 1.0)
+
+# Gas. Dry deposition by the resistance method (Wesely 1989) and wet removal
+# by Henry's law, with the SO2 values of Chai et al. (2023, ACP 23, 12907).
+SO2 = Pollutant(
+    "SO2", 1.0,
+    dry="0.0 64.0 0.0 1.9 1.0E+05",
+    wet="1.24 0.0 0.0",
+)
+
+# Fine particle formed from SO2, never emitted: 0.5 um, 1.8 g/cc. The explicit
+# 0.001 m/s deposition velocity replaces the Stokes settling velocity (S314);
+# wet scavenging is the guide's suggested 8.0E-05 1/s in and below cloud.
+SO4 = Pollutant(
+    "SO4", 0.0,
+    particle="0.5 1.8 1.0",
+    dry="0.001 0.0 0.0 0.0 0.0",
+    wet="0.0 8.0E-05 8.0E-05",
+)
 
 
 # ==============================================================================
@@ -122,11 +177,14 @@ class HYSPLITRun:
     `heat_w`: sensible heat in watts (None = baseline, no EMITIMES/plume rise).
     `member_tag`: path suffix identifying the ensemble member, e.g. "k4" (useful
                   when doing the ensemble exercise).
+    `chem`: simulate SO2 and SO4 with deposition and first-order conversion
+            instead of the passive tracer.
     """
     plant_year: PlantYear
     heat_w:     float | None = None
     member_tag: str | None = None
     runs_dir:   Path = RUNS_DIR   # output root for this run's directory
+    chem:       bool = False
     cdump_path: Path = field(init=False, repr=False)
     nc_path:    Path = field(init=False, repr=False)
     run_dir:    Path = field(init=False, repr=False)
@@ -151,6 +209,11 @@ class HYSPLITRun:
         # this).
         return self.heat_w is not None
 
+    @property
+    def pollutants(self) -> tuple[Pollutant, ...]:
+        # CONTROL order; CHEMRATE.TXT converts the first into the second.
+        return (SO2, SO4) if self.chem else (TRACER,)
+
     # config writers:
     def _write_setup_cfg(self) -> None:
         """
@@ -169,6 +232,13 @@ class HYSPLITRun:
                             # accumulations and which era52arl does not carry
                             # into the ARL files.
         ]
+        if self.chem:
+            # Linear species 1 -> 2 conversion with both species carried on
+            # the same particle; HYSPLIT reads the rate from CHEMRATE.TXT.
+            lines += ["ICHEM = 2,", "MAXDIM = 2,"]
+            (self.run_dir / "CHEMRATE.TXT").write_text(
+                f"1 2 {CONV_RATE} {CONV_MASS}\n"
+            )
         if self._use_emitimes:
             # Briggs plume rise, driven by the EMITIMES Heat column.
             lines += ["PLRISE = 1,", "EFILE = 'EMITIMES',"]
@@ -191,9 +261,10 @@ class HYSPLITRun:
         """
         Continuous unit-rate release for the whole FY, carrying sensible heat.
 
-        One source, one pollutant -> one data record. `Hgt` is the physical
-        stack height (Briggs rise is added on top); `Rate` is a unit mass rate
-        (1.0) so mass is injected into the buoyant plume; `Heat` is in watts.
+        One source -> one data record per pollutant, in CONTROL order. `Hgt` is
+        the physical stack height (Briggs rise is added on top); `Rate` is the
+        pollutant's unit mass rate (1.0, or 0.0 for SO4, which only forms in
+        the air) so mass is injected into the buoyant plume; `Heat` is in watts.
         The release duration is packed as HHmm (hours then two-digit minutes),
         and the cycle-header duration covers the full run (emission + tail) so
         the cycle never expires mid-simulation.
@@ -208,12 +279,14 @@ class HYSPLITRun:
         lines = [
             "YYYY MM DD HH    DURATION(HHHH) #RECORDS",
             "YYYY MM DD HH MM DURATION(HHMM) LAT LON HGT(m) RATE(/h) AREA(m2) HEAT(W)",
-            f"{yy:04d} {mm:02d} {dd:02d} {hh:02d} {cycle_valid_hrs:d} 1",
-            (
-                f"{yy:04d} {mm:02d} {dd:02d} {hh:02d} 00 {dur_hhmm} "
-                f"{py.lat:.4f} {py.lon:.4f} {py.stack_ht_m:.1f} "
-                f"1.0 0.0 {self.heat_w:.1f}"
-            ),
+            f"{yy:04d} {mm:02d} {dd:02d} {hh:02d} {cycle_valid_hrs:d} "
+            f"{len(self.pollutants)}",
+        ]
+        lines += [
+            f"{yy:04d} {mm:02d} {dd:02d} {hh:02d} 00 {dur_hhmm} "
+            f"{py.lat:.4f} {py.lon:.4f} {py.stack_ht_m:.1f} "
+            f"{p.rate} 0.0 {self.heat_w:.1f}"
+            for p in self.pollutants
         ]
         (self.run_dir / "EMITIMES").write_text("\n".join(lines) + "\n")
 
@@ -243,16 +316,37 @@ class HYSPLITRun:
                 f"{_MAX_FILES_PER_GRID} per grid."
             )
         grid_header = f"1 {n_files}"
+        arl_dir = ARL_TP1_DIR if self.chem else ARL_DIR
+        if self.chem and not arl_dir.is_dir():
+            raise FileNotFoundError(
+                f"{arl_dir} not found; build it with 3_convert_arl.sh and "
+                "configs/era52arl_8lev_tp1.cfg (see the script header)."
+            )
         met_block = "\n".join(
-            f"{ARL_DIR}/\n{_arl_filename(y, m)}"
+            f"{arl_dir}/\n{_arl_filename(y, m)}"
             for y, m in months
         )
 
         # With EMITIMES, the CONTROL emission rate AND duration are zeroed so
         # the two mechanisms do not double-count; the EMITIMES record supplies
         # the actual (unit) release. Baseline runs emit from CONTROL directly.
-        emit_rate = "0.0" if self._use_emitimes else "1.0"
         emit_dur = "0" if self._use_emitimes else f"{self.emit_hrs}"
+        pollutant_block = [
+            line
+            for p in self.pollutants
+            for line in (
+                p.name,
+                "0.0" if self._use_emitimes else f"{p.rate}",  # emission rate
+                emit_dur,                                      # release hours
+                f"{yy:02d} {mm:02d} {dd:02d} {hh:02d} 00",     # emission start
+            )
+        ]
+        # one definition per pollutant, in the same order (S314)
+        deposition_block = [
+            line
+            for p in self.pollutants
+            for line in (p.particle, p.dry, p.wet, "0.0", "0.0")
+        ]
 
         lines = [
             f"{yy:02d} {mm:02d} {dd:02d} {hh:02d}",
@@ -263,11 +357,8 @@ class HYSPLITRun:
             "10000.0",
             grid_header,
             met_block,
-            "1",
-            "TEST",
-            emit_rate,                                  # emission rate
-            emit_dur,                                   # release hours
-            f"{yy:02d} {mm:02d} {dd:02d} {hh:02d} 00",  # emission start
+            f"{len(self.pollutants)}",
+            *pollutant_block,
             "1",
             f"{GRID_CENTRE[0]} {GRID_CENTRE[1]}",
             f"{GRID_SPACING[0]} {GRID_SPACING[1]}",
@@ -279,12 +370,8 @@ class HYSPLITRun:
             "00 00 00 00 00",                         # sample start = sim start
             "00 00 00 00 00",                         # sample stop  = sim end
             f"00 {SAMPLE_HRS:02d} 00",                # daily averages
-            "1",
-            "0.0 0.0 0.0",
-            "0.0 0.0 0.0 0.0 0.0",
-            "0.0 0.0 0.0",
-            "0.0",
-            "0.0",
+            f"{len(self.pollutants)}",
+            *deposition_block,
         ]
         (self.run_dir / "CONTROL").write_text("\n".join(lines) + "\n")
 

@@ -11,6 +11,16 @@
 # Output: data/final/arl/era5_YYYY_MM.arl, plus a build log and a chk_file
 # verification log per month. These are the met input to the simulations.
 #
+# Three optional environment variables redirect the conversion without
+# touching the files above: REF_CFG (era52arl config), FINAL (output
+# directory) and MONTHS (glob over YYYY_MM). The chemistry runs need hourly
+# precipitation converted at 1.0 instead of 1/6 (TPP1 is a one-hour
+# accumulation, as is ERA5 tp), for the months of the run plus its tail:
+#
+#   REF_CFG=/home/chris/htest/configs/era52arl_8lev_tp1.cfg \
+#   FINAL=/home/chris/htest/data/final/arl_tp1 \
+#   MONTHS='198[12]_??' bash code/data_processing/era5/3_convert_arl.sh
+#
 # Author: Christopher Hockey
 # chrishockey2@gmail.com
 # August 2026
@@ -27,9 +37,9 @@ fi
 
 RAW_PRESSURE="/home/chris/htest/data/raw/pressures"
 MERGED_SINGLES="/home/chris/htest/data/intermediate/singles_merged"
-FINAL="/home/chris/htest/data/final/arl"
+FINAL="${FINAL:-/home/chris/htest/data/final/arl}"
 BUILD_DIR="$(dirname "$(realpath "$0")")"
-REF_CFG="/home/chris/htest/configs/era52arl_8lev_reference.cfg"
+REF_CFG="${REF_CFG:-/home/chris/htest/configs/era52arl_8lev_reference.cfg}"
 
 mkdir -p "$FINAL"
 
@@ -38,7 +48,7 @@ echo "BUILD_DIR: $BUILD_DIR"
 echo "REF_CFG: $REF_CFG"
 grep -E "numlev|plev|numsfc|sfcarl" "$REF_CFG"
 
-pl_files=("${RAW_PRESSURE}"/era5_pl_????_??.grib)
+pl_files=("${RAW_PRESSURE}"/era5_pl_${MONTHS:-????_??}.grib)
 
 if [ ${#pl_files[@]} -eq 0 ]; then
     echo "WARNING: no monthly pressure files found in $RAW_PRESSURE"
