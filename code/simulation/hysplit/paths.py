@@ -26,6 +26,8 @@ ARL_TP1_DIR = PROJECT_ROOT / "data/final/arl_tp1"
 
 # cegb panel
 PANEL_PATH = PROJECT_ROOT / "data/final/cegb_panel_with_stacks.csv"
+# calorific value and sulphur content of coal by NCB region
+SULPHUR_PATH = PROJECT_ROOT / "data/raw/sulphur.csv"
 
 # simulation outputs
 SIM_ROOT = PROJECT_ROOT / "data/final/simulation_output"
@@ -34,6 +36,7 @@ RUNS_DIR = SIM_ROOT / "runs"
 ENSEMBLE_RUNS_DIR = ENSEMBLE_ROOT / "runs"
 ANNUAL_DIR = SIM_ROOT / "kernels/annual"
 CHEM_RUNS_DIR = SIM_ROOT / "chem/runs"
+CHEM_SENS_RUNS_DIR = SIM_ROOT / "chem_sensitivity/runs"
 
 # grid
 GRID_CENTRE = (53.0, -2.0)  # lat, lon
@@ -56,3 +59,5 @@ CONV_MASS = 1.5      # SO4 / SO2 molecular weight, 96 / 64
 LOG_DIR = PROJECT_ROOT / "logs"
 RUN_LOG_PATH = LOG_DIR / "run_log.csv"
 ENSEMBLE_LOG_PATH = LOG_DIR / "ensemble_run_log.csv"
+CHEM_LOG_PATH = LOG_DIR / "chem_run_log.csv"
+CHEM_SENS_LOG_PATH = LOG_DIR / "chem_sensitivity_log.csv"

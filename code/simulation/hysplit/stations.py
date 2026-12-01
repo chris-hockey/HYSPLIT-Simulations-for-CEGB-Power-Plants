@@ -4,6 +4,8 @@ Read a daily cdump and sample it at point receptors.
 `map_points_to_cells()` assigns each (lon, lat) point to the output grid cell
 containing it. `load_daily_grid()` opens one species of a cdump NetCDF on a
 clean calendar-date axis restricted to the financial year.
+`monthly_station_means()` combines the two: the monthly mean of one species at
+each point's cell.
 
 Both are the functions of `analysis/ensemble_runs/1_ensemble_treatment.py`,
 which keeps its own copies; the only change is that the species is an argument
@@ -106,3 +108,41 @@ def load_daily_grid(
     end = np.datetime64(f"{year_maj + 1:04d}-04-01")
     keep = (conc["date"].values >= start) & (conc["date"].values < end)
     return conc.isel(date=np.flatnonzero(keep))
+
+
+def monthly_station_means(
+    cdump_nc: Path,
+    year_maj: int,
+    species: str,
+    lons: np.ndarray,
+    lats: np.ndarray,
+) -> np.ndarray:
+    """
+    Monthly mean of `species` at the grid cell containing each (lon, lat)
+    point, as a (12, n_points) array indexed by calendar month - 1. Negative
+    concentrations are set to zero; points outside the grid are NaN.
+
+    Raises `ValueError` if the cdump does not hold one record per day of the
+    financial year.
+    """
+    da = load_daily_grid(cdump_nc, year_maj, species)
+    fy_days = pd.date_range(
+        f"{year_maj}-04-01", f"{year_maj + 1}-03-31", freq="D"
+    )
+    if da.sizes["date"] != len(fy_days):
+        raise ValueError(
+            f"{species}: {da.sizes['date']} daily records in "
+            f"{Path(cdump_nc).name}, expected {len(fy_days)}"
+        )
+
+    lat_idx, lon_idx, in_domain = map_points_to_cells(
+        lons, lats, da["latitude"].values, da["longitude"].values
+    )
+    samp = da.values[:, lat_idx, lon_idx]  # (days, point)
+    np.clip(samp, 0.0, None, out=samp)     # drop negatives
+
+    mmean = np.zeros((12, len(lons)))
+    np.add.at(mmean, pd.DatetimeIndex(da["date"].values).month.values - 1, samp)
+    mmean /= np.bincount(fy_days.month.values - 1, minlength=12)[:, None]
+    mmean[:, ~in_domain] = np.nan
+    return mmean

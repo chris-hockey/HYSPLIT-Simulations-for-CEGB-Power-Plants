@@ -179,12 +179,18 @@ class HYSPLITRun:
                   when doing the ensemble exercise).
     `chem`: simulate SO2 and SO4 with deposition and first-order conversion
             instead of the passive tracer.
+    `conv_rate`: fraction of SO2 converted to SO4 per hour (chemistry runs).
+    `species`: the two chemistry pollutants, emitted first and product second.
+               The default carries the production deposition settings; pass
+               modified copies to vary them.
     """
     plant_year: PlantYear
     heat_w:     float | None = None
     member_tag: str | None = None
     runs_dir:   Path = RUNS_DIR   # output root for this run's directory
     chem:       bool = False
+    conv_rate:  float = CONV_RATE
+    species:    tuple[Pollutant, Pollutant] = (SO2, SO4)
     cdump_path: Path = field(init=False, repr=False)
     nc_path:    Path = field(init=False, repr=False)
     run_dir:    Path = field(init=False, repr=False)
@@ -212,7 +218,7 @@ class HYSPLITRun:
     @property
     def pollutants(self) -> tuple[Pollutant, ...]:
         # CONTROL order; CHEMRATE.TXT converts the first into the second.
-        return (SO2, SO4) if self.chem else (TRACER,)
+        return self.species if self.chem else (TRACER,)
 
     # config writers:
     def _write_setup_cfg(self) -> None:
@@ -237,7 +243,7 @@ class HYSPLITRun:
             # the same particle; HYSPLIT reads the rate from CHEMRATE.TXT.
             lines += ["ICHEM = 2,", "MAXDIM = 2,"]
             (self.run_dir / "CHEMRATE.TXT").write_text(
-                f"1 2 {CONV_RATE} {CONV_MASS}\n"
+                f"1 2 {self.conv_rate} {CONV_MASS}\n"
             )
         if self._use_emitimes:
             # Briggs plume rise, driven by the EMITIMES Heat column.
