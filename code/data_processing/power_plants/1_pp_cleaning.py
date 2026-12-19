@@ -4,12 +4,12 @@ Clean power plant data to the sample of plants used in HYSPLIT simulations.
 Reads the raw CEGB panel (`data/raw/cegb_panel.csv`) and resolves dual-fired
 plants to a single fuel category (oil in the 1984/85 strike year, coal
 otherwise), derives fuel input from electricity supplied and thermal
-efficiency, and constructs the seven sensible-heat values per plant-year for
+efficiency, and constructs the ten sensible-heat values per plant-year for
 the plume-rise ensemble (HEAT_k = k_fuel x capacity_MW x 1e6, with k grids
-co-indexed across coal, oil and gas turbine).
+co-indexed across coal and oil).
 
-The sample is restricted to `year_maj` 1973 onwards, the three fossil fuel
-categories, and plant-years with positive fuel input. Written to
+The sample is restricted to `year_maj` 1973 onwards, coal-fired and oil-fired
+plants, and plant-years with positive fuel input. Written to
 `data/intermediate/clean_cegb.csv`, the input to `2_stack_pred.py`.
 
 Author: Christopher Hockey
@@ -39,37 +39,38 @@ RAW_DIR = PROJECT_ROOT / "data" / "raw"
 OUT_DIR = PROJECT_ROOT / "data" / "intermediate"
 OUT_DIR.mkdir(exist_ok=True, parents=True)
 
-FUELS = ["coal", "oil", "gt"]
+FUELS = ["coal", "oil"]
 
-# Fuel-category coefficients for HEAT ensemble runs.
-K_COAL = (0, 0.03, 0.06, 0.09, 0.12, 0.15, 0.18)
-K_OIL = (0, 0.039, 0.078, 0.117, 0.156, 0.195, 0.234)
-K_GT = (0, 0.5, 1, 1.5, 2, 2.5, 3)
+# Fuel-category coefficients for HEAT ensemble runs: sensible heat per MW of
+# installed capacity.
+K_COAL = (0.015, 0.030, 0.045, 0.060, 0.075, 0.090, 0.105, 0.120, 0.135, 0.150)
+K_OIL = (0.0165, 0.033, 0.0495, 0.066, 0.0825, 0.099, 0.1155, 0.132, 0.1485,
+         0.165)
 
-assert len(K_COAL) == len(K_OIL) == len(K_GT), (
+assert len(K_COAL) == len(K_OIL), (
     "Fuel grids must be co-indexed (of equal length)."
 )
 
 K_BY_FUEL = {
     "coal": K_COAL,
     "oil": K_OIL,
-    "gt": K_GT,
 }
 
-# Ensemble member selected per fuel category from the FY1981/82 calibration
-# (`ensemble_assessment.py`), indexed to match the `heat_w_k{n}` columns.
+# Ensemble member selected per fuel category from the FY1977/78-1981/82
+# calibration, indexed to match the `heat_w_k{n}` columns. None until the
+# calibration has been run: `heat_w` is then left missing and `sim_run.py`
+# refuses to start.
 SELECTED_MEMBER = {
-    "coal": 2,
-    "oil": 6,
-    "gt": 6,
+    "coal": None,
+    "oil": None,
 }
 
 assert set(SELECTED_MEMBER) == set(FUELS), (
     "A member must be selected for every fuel category."
 )
-assert all(1 <= m <= len(K_COAL) for m in SELECTED_MEMBER.values()), (
-    "Selected members must index into the k grids."
-)
+assert all(
+    m is None or 1 <= m <= len(K_COAL) for m in SELECTED_MEMBER.values()
+), "Selected members must be None or index into the k grids."
 
 
 # ==============================================================================
@@ -83,8 +84,13 @@ cfpp["fuel_cat"] = cfpp["fuel_cat"].astype(str)
 # ==============================================================================
 
 # treat dual-fired plants as oil in the strike year (1984/85) and coal in all
-# other years.
-mask_strike = cfpp["fuel_cat"].eq("df") & cfpp["year_maj"].eq(1984)
+# other years. A dual-fired plant whose secondary fuel is natural gas has no
+# oil to switch to, so it stays coal in the strike year.
+mask_strike = (
+    cfpp["fuel_cat"].eq("df")
+    & cfpp["year_maj"].eq(1984)
+    & cfpp["sec_fuel"].eq("oil")
+)
 n_strike = mask_strike.sum()
 
 if n_strike:
@@ -94,9 +100,14 @@ if n_strike:
 mask_coal = cfpp["fuel_cat"].eq("df")
 n_coal = mask_coal.sum()
 
+n_gas_strike = int((mask_coal & cfpp["year_maj"].eq(1984)).sum())
+
 if n_coal:
     cfpp.loc[mask_coal, "fuel_cat"] = "coal"
-    log.info("Reclassified df->coal (non-strike): %d rows", n_coal)
+    log.info(
+        "Reclassified df->coal: %d rows (%d in strike year 1984/85, "
+        "gas secondary fuel)", n_coal, n_gas_strike,
+    )
 
 
 # ==============================================================================
@@ -157,6 +168,12 @@ for m in range(len(K_COAL)):
 cfpp["heat_w"] = float("nan")
 
 for fuel, member in SELECTED_MEMBER.items():
+    if member is None:
+        log.warning(
+            "No member selected for %s: heat_w left missing, so the "
+            "production runs cannot start.", fuel,
+        )
+        continue
     mask = cfpp["fuel_cat"].eq(fuel)
     cfpp.loc[mask, "heat_w"] = cfpp.loc[mask, f"heat_w_k{member}"]
     log.info(
@@ -166,7 +183,7 @@ for fuel, member in SELECTED_MEMBER.items():
 
 
 # ==============================================================================
-# # restrict sample to year_maj 1973 onwards and fossil fuel categories only
+# restrict sample to year_maj 1973 onwards and coal-fired and oil-fired plants
 # ==============================================================================
 
 cfpp_trimmed = (
@@ -180,8 +197,16 @@ cfpp_trimmed = (
 )
 
 log.info(
-    "Plants across sample (year_maj >= 1973, fossil fuel only): %d",
+    "Plants across sample (year_maj >= 1973, coal and oil only): %d",
     cfpp_trimmed["plant_id"].nunique(),
+)
+
+# every retained plant-year needs a heat value for every ensemble member
+heat_cols = [f"heat_w_k{m + 1}" for m in range(len(K_COAL))]
+n_missing_heat = int(cfpp_trimmed[heat_cols].isna().any(axis=1).sum())
+assert n_missing_heat == 0, (
+    f"{n_missing_heat} plant-years have a missing ensemble heat value "
+    "(check dec_gross_cap_mw_gen)."
 )
 
 
