@@ -25,7 +25,12 @@ PANEL_PATH = PROJECT_ROOT / "data/final/cegb_panel_with_stacks.csv"
 
 # simulation outputs
 SIM_ROOT = PROJECT_ROOT / "data/final/simulation_output"
-ENSEMBLE_ROOT = SIM_ROOT / "ensemble_1981"
+
+# plume-rise ensemble: calibration financial years (year_maj of each 1 April
+# start) and the name of its output subtree and log
+ENSEMBLE_YEARS = (1977, 1978, 1979, 1980, 1981)
+ENSEMBLE_NAME = f"ensemble_{ENSEMBLE_YEARS[0]}_{ENSEMBLE_YEARS[-1]}"
+ENSEMBLE_ROOT = SIM_ROOT / ENSEMBLE_NAME
 RUNS_DIR = SIM_ROOT / "runs"
 ENSEMBLE_RUNS_DIR = ENSEMBLE_ROOT / "runs"
 ANNUAL_DIR = SIM_ROOT / "kernels/annual"
@@ -45,4 +50,4 @@ MAXPAR = 100_000    # cap on particles on grid at any instant
 # per-run CSV logs, written inside the repo
 LOG_DIR = PROJECT_ROOT / "logs"
 RUN_LOG_PATH = LOG_DIR / "run_log.csv"
-ENSEMBLE_LOG_PATH = LOG_DIR / "ensemble_run_log.csv"
+ENSEMBLE_LOG_PATH = LOG_DIR / f"{ENSEMBLE_NAME}_run_log.csv"
