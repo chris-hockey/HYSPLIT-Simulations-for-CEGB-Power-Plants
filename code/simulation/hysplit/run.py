@@ -4,28 +4,26 @@ simulation: one plant emitting over one financial year, 00Z 1 April `year_maj`
 to 00Z 1 April `year_maj + 1`.
 
 `HYSPLITRun` is constructed from a `PlantYear` plus an optional sensible heat
-`heat_w` (watts) and an optional `member_tag` (e.g. "k4") that suffixes the
-run directory and output filenames to keep ensemble members apart. From these,
-it derives the run directory, the cdump and NetCDF output paths, the emission
-duration `emit_hrs` (8760hr, or 8784hr when the FY spans a leap February) and
-the total duration `run_hrs = emit_hrs + TAIL_HRS`, the tail letting the final
-particle cohort clear the domain.
+`heat_w` (watts), an optional `member_tag` (e.g. "k4") that suffixes the run
+directory and output filenames to keep ensemble members apart, and the removal
+settings `dry_dep_ms` and `half_life_days` (0.0 = off). From these, it derives
+the run directory, the cdump and NetCDF output paths, the emission duration
+`emit_hrs` (8760hr, or 8784hr when the FY spans a leap February) and the total
+duration `run_hrs`, equal to `emit_hrs`.
 
 The release is continuous at unit rate (1.0 mass/hr) for the whole FY;
-concentrations are averaged every `SAMPLE_HRS` (24 h), giving ~368 daily-mean
-records in one cdump (365 emission days plus the tail), which is converted to
-NetCDF (.nc).
+concentrations are averaged every `SAMPLE_HRS` (24 h), giving 365 or 366
+daily-mean records in one cdump, which is converted to NetCDF (.nc).
 
 `_write_control()` writes CONTROL: start time, source location and stack
-height, run duration, the ~13 monthly ERA5 ARL met files (declared as "1 grid,
+height, run duration, the 13 monthly ERA5 ARL met files (declared as "1 grid,
 n files", raising the per-grid cap from 12 to 128), the output concentration
-grid, and the sampling schedule.
+grid, the sampling schedule, and the deposition block.
 
 `_write_setup_cfg()` writes the SETUP.CFG namelist (particle counts,
 dispersion options) and ASCDATA.CFG. Boundary-layer stability is derived from
-the wind and temperature profiles (KBLS=2) since ERA5 provides surface fluxes
-only as accumulations. When `heat_w` is not None it adds `PLRISE = 1` and
-`EFILE = 'EMITIMES'`.
+the wind and temperature profiles (KBLS=2), the chosen option. When `heat_w`
+is not None it adds `PLRISE = 1` and `EFILE = 'EMITIMES'`.
 
 `_write_emitimes()` (only when `heat_w` is not None) writes one FY-long
 release record at the physical stack height carrying `heat_w`, so HYSPLIT
@@ -67,7 +65,6 @@ from .paths import (
     OUTPUT_HT_M,
     RUNS_DIR,
     SAMPLE_HRS,
-    TAIL_HRS,
 )
 from .plant import PlantYear
 
@@ -115,18 +112,21 @@ class HYSPLITRun:
     year.
 
     Emits continuously at unit rate from 00Z on 1 April
-    `plant_year.year_maj` through 00Z on 1 April `plant_year.year_maj + 1`,
-    then tracks `TAIL_HRS` more hours. Produces one cdump file with ~368
-    daily-mean concentration records, covering emission plus tail.
+    `plant_year.year_maj` through 00Z on 1 April `plant_year.year_maj + 1`.
+    Produces one cdump file with 365 or 366 daily-mean concentration records.
 
     `heat_w`: sensible heat in watts (None = baseline, no EMITIMES/plume rise).
     `member_tag`: path suffix identifying the ensemble member, e.g. "k4" (useful
                   when doing the ensemble exercise).
+    `dry_dep_ms`: dry deposition velocity in m/s (0.0 = none).
+    `half_life_days`: decay half-life in days (0.0 = none).
     """
     plant_year: PlantYear
     heat_w:     float | None = None
     member_tag: str | None = None
     runs_dir:   Path = RUNS_DIR   # output root for this run's directory
+    dry_dep_ms:     float = 0.0
+    half_life_days: float = 0.0
     cdump_path: Path = field(init=False, repr=False)
     nc_path:    Path = field(init=False, repr=False)
     run_dir:    Path = field(init=False, repr=False)
@@ -134,9 +134,15 @@ class HYSPLITRun:
     run_hrs:    int = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        if self.dry_dep_ms < 0 or self.half_life_days < 0:
+            raise ValueError(
+                f"dry_dep_ms ({self.dry_dep_ms}) and half_life_days "
+                f"({self.half_life_days}) must be non-negative."
+            )
+
         py = self.plant_year
         self.emit_hrs = _fy_emit_hours(py.year_maj)
-        self.run_hrs = self.emit_hrs + TAIL_HRS
+        self.run_hrs = self.emit_hrs
 
         suffix = f"_{self.member_tag}" if self.member_tag else ""
         self.run_dir = self.runs_dir / f"{py.plant_id}_{py.year_maj}{suffix}"
@@ -164,10 +170,9 @@ class HYSPLITRun:
             "KHMAX = 9999,",
             "DELT = 0.0,",
             "KDEF = 0,",
-            "KBLS = 2,",    # Stability from wind/temperature profiles rather
-                            # than surface fluxes, which ERA5 provides only as
-                            # accumulations and which era52arl does not carry
-                            # into the ARL files.
+            "KBLS = 2,",    # Stability from wind/temperature profiles. The
+                            # ARL files do carry the heat fluxes; profiles
+                            # are the chosen option.
         ]
         if self._use_emitimes:
             # Briggs plume rise, driven by the EMITIMES Heat column.
@@ -195,16 +200,15 @@ class HYSPLITRun:
         stack height (Briggs rise is added on top); `Rate` is a unit mass rate
         (1.0) so mass is injected into the buoyant plume; `Heat` is in watts.
         The release duration is packed as HHmm (hours then two-digit minutes),
-        and the cycle-header duration covers the full run (emission + tail) so
-        the cycle never expires mid-simulation.
+        and the cycle-header duration covers the full run so the cycle never
+        expires mid-simulation.
         """
         py = self.plant_year
         start, _ = _fy_bounds(py.year_maj)
         yy, mm, dd, hh = start.year, start.month, start.day, start.hour
 
         dur_hhmm = f"{self.emit_hrs:d}00"  # e.g. 8760 h -> "876000"
-        cycle_valid_hrs = self.run_hrs     # covers emission + 72hr tail at end
-        # of year
+        cycle_valid_hrs = self.run_hrs     # covers the full run
         lines = [
             "YYYY MM DD HH    DURATION(HHHH) #RECORDS",
             "YYYY MM DD HH MM DURATION(HHMM) LAT LON HGT(m) RATE(/h) AREA(m2) HEAT(W)",
@@ -219,7 +223,7 @@ class HYSPLITRun:
 
     def _write_control(self) -> None:
         """
-        CONTROL: source, met files, concentration grid and sampling.
+        CONTROL: source, met files, concentration grid, sampling, removal.
 
         Raises `RuntimeError` if the FY needs more ARL files than HYSPLIT's
         per-grid compilation limit allows.
@@ -231,7 +235,7 @@ class HYSPLITRun:
         months = _months_covering(start, self.run_hrs)
         n_files = len(months)
 
-        # An FY run needs ~13 ARL files; the default (one-number) CONTROL
+        # An FY run needs 13 ARL files; the default (one-number) CONTROL
         # format caps at 12, producing "DEFGRID limit" at runtime. The two-
         # number form declares "1 grid, n_files files" and raises the
         # per-grid cap to 128. All files share the same ARL_DIR, but the
@@ -264,7 +268,7 @@ class HYSPLITRun:
             grid_header,
             met_block,
             "1",
-            "TEST",
+            "TRCR",
             emit_rate,                                  # emission rate
             emit_dur,                                   # release hours
             f"{yy:02d} {mm:02d} {dd:02d} {hh:02d} 00",  # emission start
@@ -279,12 +283,12 @@ class HYSPLITRun:
             "00 00 00 00 00",                         # sample start = sim start
             "00 00 00 00 00",                         # sample stop  = sim end
             f"00 {SAMPLE_HRS:02d} 00",                # daily averages
-            "1",
-            "0.0 0.0 0.0",
-            "0.0 0.0 0.0 0.0 0.0",
-            "0.0 0.0 0.0",
-            "0.0",
-            "0.0",
+            "1",                                      # pollutants depositing
+            "0.0 0.0 0.0",                            # particle size: gas
+            f"{float(self.dry_dep_ms)} 0.0 0.0 0.0 0.0",  # dry deposition (m/s)
+            "0.0 0.0 0.0",                            # wet removal: off
+            f"{self.half_life_days:.3f}",             # decay half-life (days)
+            "0.0",                                    # resuspension: off
         ]
         (self.run_dir / "CONTROL").write_text("\n".join(lines) + "\n")
 

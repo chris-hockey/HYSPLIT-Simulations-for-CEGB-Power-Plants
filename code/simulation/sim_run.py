@@ -4,8 +4,8 @@ Parallel runner for annual HYSPLIT kernels, using the shared batch runner in
 
 Builds the (plant_id, year_maj, heat_w) job list from the CEGB panel, and can
 select the first N for a test run (set `N_JOBS = None` for the full run).
-`heat_w` is the calibration-selected sensible heat for the plant's fuel
-category, set in `1_pp_cleaning.py`; passing it makes each run write an EMITIMES
+`heat_w` is the sensible heat for the plant's fuel category, set in
+`1_pp_cleaning.py`; passing it makes each run write an EMITIMES
 file and switch on Briggs plume rise, so particles are released at the effective
 rather than the physical stack height.
 
@@ -16,7 +16,8 @@ One CSV row per job is appended to `RUN_LOG_PATH` (logs/`):
     duration_seconds, kernel_path, error_type, error_msg
 
 Status is OK (ran), SKIPPED (kernel already existed), or FAIL. Failures do not
-abort the batch. Idempotent via `AnnualKernel.already_done()`.
+abort the batch. Idempotent via `AnnualKernel.already_done()`. Refuses to
+start if `RUNS_DIR` or `ANNUAL_DIR` holds any file, unless `RESUME` is set.
 
 Author: Christopher Hockey
 chrishockey2@gmail.com
@@ -32,7 +33,14 @@ import pandas as pd
 
 from hysplit import AnnualKernel, PlantYear
 from hysplit.batch import run_batch
-from hysplit.paths import PANEL_PATH, RUN_LOG_PATH
+from hysplit.paths import (
+    ANNUAL_DIR,
+    DRY_DEP_MS,
+    HALF_LIFE_DAYS,
+    PANEL_PATH,
+    RUN_LOG_PATH,
+    RUNS_DIR,
+)
 
 
 # ==============================================================================
@@ -40,6 +48,7 @@ from hysplit.paths import PANEL_PATH, RUN_LOG_PATH
 # Run in parallel across 10 cores (change for your own machine)
 MAX_WORKERS = 10
 N_JOBS = None  # Specify a number for a test of N plant-years, None for full run
+RESUME = False  # True only to continue an interrupted batch of these runs
 
 LOG_FIELDS = [
     "timestamp",
@@ -114,7 +123,10 @@ def _run_one(plant_id: str, year_maj: int, heat_w: float) -> dict:
     }
     try:
         py = PlantYear.from_panel(plant_id=plant_id, year_maj=year_maj)
-        ak = AnnualKernel(plant_year=py, heat_w=heat_w)
+        ak = AnnualKernel(
+            plant_year=py, heat_w=heat_w,
+            dry_dep_ms=DRY_DEP_MS, half_life_days=HALF_LIFE_DAYS,
+        )
         was_done = ak.already_done()
         out = ak.execute()
         base.update(status="SKIPPED" if was_done else "OK",
@@ -134,6 +146,15 @@ def _describe(r: dict) -> str:
 # ==============================================================================
 
 if __name__ == "__main__":
+    # old output would be skipped as complete, so it must be moved out first
+    if not RESUME:
+        for d in (RUNS_DIR, ANNUAL_DIR):
+            if d.is_dir() and any(f.is_file() for f in d.rglob("*")):
+                raise RuntimeError(
+                    f"{d} already holds files; move them out, or set "
+                    f"RESUME = True to continue an interrupted batch."
+                )
+
     all_jobs = build_jobs()
     print(f"{len(all_jobs)} total plant-years in panel")
 

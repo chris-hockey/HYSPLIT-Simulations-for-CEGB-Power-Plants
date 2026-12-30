@@ -6,6 +6,7 @@ chrishockey2@gmail.com
 August 2026
 """
 
+import math
 from pathlib import Path
 
 # project root
@@ -37,10 +38,15 @@ GRID_SPAN = (10.0, 14.0)   # degrees lat, lon
 OUTPUT_HT_M = 100           # AGL metres
 
 # simulation parameters
-TAIL_HRS = 72        # hours after emission stop for particles to clear
 SAMPLE_HRS = 24        # output averaging interval (daily means)
 NUMPAR = 500_000   # total particles across a full FY (~57/hr release)
 MAXPAR = 100_000    # cap on particles on grid at any instant
+
+# removal
+DRY_DEP_MS = 0.005     # dry deposition velocity (m/s)
+DECAY_PER_HR = 0.01    # share of airborne mass lost per hour
+# half-life (days) that removes DECAY_PER_HR of the mass each hour
+HALF_LIFE_DAYS = math.log(2) / -math.log(1 - DECAY_PER_HR) / 24
 
 # per-run CSV logs, written inside the repo
 LOG_DIR = PROJECT_ROOT / "logs"

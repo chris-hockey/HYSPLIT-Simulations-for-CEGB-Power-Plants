@@ -39,7 +39,7 @@ kernel but is not applied during the HYSPLIT simulation.
 In the analysis in the paper, each annual transport kernel is scaled by the
 corresponding plant's fuel input in that financial year. The scaled kernels are
 then summed across plants within each fuel type to construct annual exposure
-measures for coal-, oil-, and gas-turbine-fired generation. This is analogous to
+measures for coal- and oil-fired generation. This is analogous to
 HYSPLIT's transfer coefficient matrix (TCM) approach: atmospheric transport from
 each source is simulated once at a constant unit emission rate and variation in
 plant activity is then applied afterwards to the resulting concentration field via annual fuel input as a proxy for emissions intensity.
@@ -49,10 +49,8 @@ covered in more detail in the paper's Appendix B and are functions of either
 maximum power plant capacity or annual-actual plant capacity, both of which
 we have detailed information on. Missing stack heights are
 imputed using a log-log regression of stack height on maximum plant capacity.
-Sensible heat, which determines plume rise, is selected by calibration: all
-plants operating in FY1981/82 are simulated at seven candidate heat values and
-the value that best matches observed sulphur dioxide and black smoke
-concentrations is selected. Sensible heat is a function of a plant's annual capacity and differs by fuel type.
+Sensible heat, which determines plume rise, is a fixed share of a plant's
+annual capacity: 13.5 percent for coal and 15 percent for oil.
 
 Meteorology is taken from ERA5 reanalysis. The required fields are converted to
 HYSPLIT's ARL format using HYSPLIT's `era52arl` tool. The meteorological data and
@@ -108,10 +106,10 @@ The pipeline has four stages:
 
 | Stage | What it does | Code (in `code/`) | Main output |
 | --- | --- | --- | --- |
-| 1. Power plant data | Cleans the CEGB panel, computes fuel input and the sensible-heat values for plume rise, and imputes missing stack heights | `data_processing/power_plants/`<br>- `1_pp_cleaning.py`<br>- `2_stack_pred.py` | `data/final/cegb_panel_with_stacks.csv` |
+| 1. Power plant data | Cleans the CEGB panel, computes fuel input and the sensible heat for plume rise, and imputes missing stack heights | `data_processing/power_plants/`<br>- `1_pp_cleaning.py`<br>- `2_stack_pred.py` | `data/final/cegb_panel_with_stacks.csv` |
 | 2. Meteorology | Downloads ERA5 from the Copernicus Climate Data Store and converts it to HYSPLIT's ARL format | `data_processing/era5/`<br>- `1_api_calls.py`<br>- `2_merge_geopt.sh`<br>- `3_convert_arl.sh`<br>- `configs/era52arl_8lev_reference.cfg` | `data/final/arl/era5_YYYY_MM.arl` |
-| 3. Plume-rise calibration | Runs a 7-member plume-rise ensemble for FY1981/82, selects the member per fuel type that best fits observed SO₂ and black smoke, and checks that FY1981/82 weather was representative of the study period | Ensemble: `simulation/ensemble_run.py`<br><br>Uses `simulation/hysplit/` package<br><br> Analysis: `analysis/ensemble_runs/` <br>- `1_ensemble_treatment.py`<br>- `2_ensemble_assessment.py`<br><br>Weather check: `analysis/average_weather/`<br>- `1_merge_grib.sh`<br>- `2_extract_weather.py`<br>- `3_plot_weather.py` | Ensemble: `data/final/simulation_output/ensemble_1981/` (`runs/`, `kernels/`)<br>Analysis: `data/final/ensemble_stations.csv`, `outputs/ensemble_within_r2.pdf`, and the selected members<br>Weather check: `data/final/merged_weather/`, `outputs/weather_1981_82_comparison.pdf` |
-| 4. Production simulations | Runs every plant-year with its selected plume rise and averages each run to an annual kernel | `simulation/`<br>- `sim_run.py`<br><br>Uses `simulation/hysplit/` package | `data/final/simulation_output/runs/` (one folder per plant-year)<br>`data/final/simulation_output/kernels/annual/` |
+| 3. Plume-rise calibration (earlier version; no longer runs) | Runs a 7-member plume-rise ensemble for FY1981/82, selects the member per fuel type that best fits observed SO₂ and black smoke, and checks that FY1981/82 weather was representative of the study period | Ensemble: `simulation/ensemble_run.py`<br><br>Uses `simulation/hysplit/` package<br><br> Analysis: `analysis/ensemble_runs/` <br>- `1_ensemble_treatment.py`<br>- `2_ensemble_assessment.py`<br><br>Weather check: `analysis/average_weather/`<br>- `1_merge_grib.sh`<br>- `2_extract_weather.py`<br>- `3_plot_weather.py` | Ensemble: `data/final/simulation_output/ensemble_1981/` (`runs/`, `kernels/`)<br>Analysis: `data/final/ensemble_stations.csv`, `outputs/ensemble_within_r2.pdf`, and the selected members<br>Weather check: `data/final/merged_weather/`, `outputs/weather_1981_82_comparison.pdf` |
+| 4. Production simulations | Runs every plant-year with its plume rise and averages each run to an annual kernel | `simulation/`<br>- `sim_run.py`<br><br>Uses `simulation/hysplit/` package | `data/final/simulation_output/runs/` (one folder per plant-year)<br>`data/final/simulation_output/kernels/annual/` |
 
 ---
 
@@ -340,12 +338,11 @@ python code/data_processing/power_plants/2_stack_pred.py
 ```
 
 - `1_pp_cleaning.py` cleans the raw CEGB panel. It gives dual-fired plants a
-  single fuel (oil in the 1984/85 miners' strike year, coal otherwise), derives
-  each plant-year's fuel input from electricity supplied and thermal
-  efficiency, and computes the seven candidate sensible-heat values used in
-  stage 3, along with the selected one. It keeps fossil-fuel plant-years from
-  FY1973/74 onwards with positive fuel input, and writes
-  `data/intermediate/clean_cegb.csv`.
+  single fuel (oil in the 1984/85 miners' strike year if the secondary fuel is
+  oil, coal otherwise), derives each plant-year's fuel input from electricity
+  supplied and thermal efficiency, and sets the sensible heat. It keeps coal
+  and oil plant-years from FY1973/74 to FY1987/88 with positive fuel input,
+  and writes `data/intermediate/clean_cegb.csv`. Gas turbines are dropped.
 - `2_stack_pred.py` fills in missing stack heights using a log-log regression
   of stack height on maximum capacity, fitted on the plants with observed
   heights and checked by leave-one-out cross-validation. Imputed heights are
@@ -391,6 +388,9 @@ within the post-1979 data.
 
 ### Stage 3: plume-rise calibration
 
+This stage records the earlier calibration. It no longer runs: the panel has
+no candidate heat columns and no gas turbines, and the tracer is now `TRCR`.
+
 ```bash
 python code/simulation/ensemble_run.py
 python code/analysis/ensemble_runs/1_ensemble_treatment.py
@@ -419,11 +419,9 @@ watts:
 | Oil | 0 | 0.039 | 0.078 | 0.117 | 0.156 | 0.195 | 0.234 |
 | Gas turbine | 0 | 0.5 | 1 | 1.5 | 2 | 2.5 | 3 |
 
-`k1` means no plume rise. The selected members are coal k2, oil k6 and gas
-turbine k6. They are set in `SELECTED_MEMBER` in `1_pp_cleaning.py`, which
-writes the chosen heat to the panel's `heat_w` column. The ensemble itself uses
-all seven candidate columns, so the stages run once, in order; stage 1 only
-needs re-running if a different selection is made.
+`k1` means no plume rise. The production runs do not select a member: the
+heat shares are set in `K_BY_FUEL` in `1_pp_cleaning.py`, which writes the
+heat to the panel's `heat_w` column.
 
 #### Weather check
 
@@ -454,11 +452,12 @@ period, using the files from stage 2.
 python code/simulation/sim_run.py
 ```
 
-- `sim_run.py` runs HYSPLIT for all 1,718 plant-years with their selected
-  heat, ten at a time, and saves one annual kernel per plant-year in
-  `data/final/simulation_output/kernels/annual/`. Finished kernels are skipped,
-  so an interrupted batch can be restarted, and setting `N_JOBS` limits a test
-  to the first few jobs.
+- `sim_run.py` runs HYSPLIT for every plant-year with its heat, ten at a
+  time, and saves one annual kernel per plant-year in
+  `data/final/simulation_output/kernels/annual/`. Each run stops when emission
+  stops, with no tail. It refuses to start if the output folders hold files.
+  Finished kernels are skipped, so an interrupted batch can be restarted with
+  `RESUME = True`, and setting `N_JOBS` limits a test to the first few jobs.
 
 The simulation code itself is the `hysplit` package described in
 [About this repository](#about-this-repository): `plant.py`, `run.py` and
