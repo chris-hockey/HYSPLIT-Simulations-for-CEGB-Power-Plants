@@ -46,11 +46,15 @@ class AnnualKernel:
     `out_root`: if set, runs go to out_root/"runs" and kernels to
                 out_root/"kernels" (keeps the ensemble in its own subtree);
                 None uses the default RUNS_DIR / ANNUAL_DIR.
+    `dry_dep_ms`: dry deposition velocity in m/s (0.0 = no dry deposition).
+    `half_life_days`: decay half-life in days (0.0 = no decay).
     """
     plant_year: PlantYear
     heat_w: float | None = None
     member_tag: str | None = None
     out_root: Path | None = None
+    dry_dep_ms: float = 0.0
+    half_life_days: float = 0.0
     run: HYSPLITRun = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -60,6 +64,8 @@ class AnnualKernel:
             heat_w=self.heat_w,
             member_tag=self.member_tag,
             runs_dir=runs_dir,
+            dry_dep_ms=self.dry_dep_ms,
+            half_life_days=self.half_life_days,
         )
 
     @property
@@ -119,6 +125,8 @@ class AnnualKernel:
                 "heat_w": (
                     self.heat_w if self.heat_w is not None else float("nan")
                 ),
+                "dry_dep_ms": self.dry_dep_ms,
+                "half_life_days": self.half_life_days,
                 "n_daily_records": n_time,
                 "emit_hrs": self.run.emit_hrs,
                 "run_hrs": self.run.run_hrs,

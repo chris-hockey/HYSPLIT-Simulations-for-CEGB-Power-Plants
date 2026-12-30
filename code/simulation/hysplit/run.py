@@ -19,7 +19,13 @@ NetCDF (.nc).
 `_write_control()` writes CONTROL: start time, source location and stack
 height, run duration, the ~13 monthly ERA5 ARL met files (declared as "1 grid,
 n files", raising the per-grid cap from 12 to 128), the output concentration
-grid, and the sampling schedule.
+grid, the sampling schedule, and the removal settings.
+
+Removal is off by default, which makes the pollutant an inert tracer. Two
+optional settings switch it on: `dry_dep_ms`, a dry deposition velocity in
+m/s applied to the gas near the surface, and `half_life_days`, a first-order
+decay half-life in days (for SO2, its conversion to sulphate). Wet removal is
+not used.
 
 `_write_setup_cfg()` writes the SETUP.CFG namelist (particle counts,
 dispersion options) and ASCDATA.CFG. Boundary-layer stability is derived from
@@ -92,6 +98,12 @@ def _fy_emit_hours(year_maj: int) -> int:
     return int((end - start).total_seconds() // 3600)
 
 
+def _real(value: float) -> str:
+    """A number as HYSPLIT reads it, always with a decimal point (0 -> "0.0")."""
+    text = f"{value:.6g}"
+    return text if ("." in text or "e" in text) else text + ".0"
+
+
 def _months_covering(start: datetime, hours: int) -> list[tuple[int, int]]:
     """
     (year, month) pairs for each calendar month touched by [start, start+hours].
@@ -122,11 +134,15 @@ class HYSPLITRun:
     `heat_w`: sensible heat in watts (None = baseline, no EMITIMES/plume rise).
     `member_tag`: path suffix identifying the ensemble member, e.g. "k4" (useful
                   when doing the ensemble exercise).
+    `dry_dep_ms`: dry deposition velocity in m/s (0.0 = no dry deposition).
+    `half_life_days`: decay half-life in days (0.0 = no decay).
     """
     plant_year: PlantYear
     heat_w:     float | None = None
     member_tag: str | None = None
     runs_dir:   Path = RUNS_DIR   # output root for this run's directory
+    dry_dep_ms: float = 0.0
+    half_life_days: float = 0.0
     cdump_path: Path = field(init=False, repr=False)
     nc_path:    Path = field(init=False, repr=False)
     run_dir:    Path = field(init=False, repr=False)
@@ -134,6 +150,11 @@ class HYSPLITRun:
     run_hrs:    int = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        if self.dry_dep_ms < 0 or self.half_life_days < 0:
+            raise ValueError(
+                "dry_dep_ms and half_life_days must be zero or positive; got "
+                f"{self.dry_dep_ms} and {self.half_life_days}"
+            )
         py = self.plant_year
         self.emit_hrs = _fy_emit_hours(py.year_maj)
         self.run_hrs = self.emit_hrs + TAIL_HRS
@@ -279,12 +300,14 @@ class HYSPLITRun:
             "00 00 00 00 00",                         # sample start = sim start
             "00 00 00 00 00",                         # sample stop  = sim end
             f"00 {SAMPLE_HRS:02d} 00",                # daily averages
-            "1",
-            "0.0 0.0 0.0",
-            "0.0 0.0 0.0 0.0 0.0",
-            "0.0 0.0 0.0",
-            "0.0",
-            "0.0",
+            "1",                                      # pollutants with removal
+            "0.0 0.0 0.0",                            # particle size: 0 = a gas
+            # dry deposition velocity (m/s); the other four entries would
+            # make HYSPLIT compute a velocity itself and stay at zero
+            f"{_real(self.dry_dep_ms)} 0.0 0.0 0.0 0.0",
+            "0.0 0.0 0.0",                            # wet removal: off
+            f"{_real(self.half_life_days)}",           # decay half-life (days)
+            "0.0",                                    # resuspension: off
         ]
         (self.run_dir / "CONTROL").write_text("\n".join(lines) + "\n")
 
